@@ -313,6 +313,34 @@ def _override_value_nodes(prompt_copy, prompt_index, is_master, participant_id, 
             inputs["worker_id"] = f"worker_{worker_index_map.get(participant_id, 0)}"
 
 
+def _override_prompt_nodes(prompt_copy, prompt_index, is_master, participant_id, worker_index_map):
+    """Configure DistributedPrompt nodes for master or worker role."""
+    for node_id in prompt_index.nodes_for_class("DistributedPrompt"):
+        node = prompt_copy.get(node_id)
+        if not isinstance(node, dict):
+            continue
+        inputs = node.setdefault("inputs", {})
+        inputs["is_worker"] = not is_master
+        if is_master:
+            inputs["worker_id"] = ""
+        else:
+            inputs["worker_id"] = f"worker_{worker_index_map.get(participant_id, 0)}"
+
+
+def _override_image_nodes(prompt_copy, prompt_index, is_master, participant_id, worker_index_map):
+    """Configure DistributedImage nodes for master or worker role."""
+    for node_id in prompt_index.nodes_for_class("DistributedImage"):
+        node = prompt_copy.get(node_id)
+        if not isinstance(node, dict):
+            continue
+        inputs = node.setdefault("inputs", {})
+        inputs["is_worker"] = not is_master
+        if is_master:
+            inputs["worker_id"] = ""
+        else:
+            inputs["worker_id"] = f"worker_{worker_index_map.get(participant_id, 0)}"
+
+
 def apply_participant_overrides(
     prompt_copy,
     participant_id,
@@ -329,6 +357,8 @@ def apply_participant_overrides(
 
     _override_seed_nodes(prompt_copy, prompt_index, is_master, participant_id, worker_index_map)
     _override_value_nodes(prompt_copy, prompt_index, is_master, participant_id, worker_index_map)
+    _override_prompt_nodes(prompt_copy, prompt_index, is_master, participant_id, worker_index_map)
+    _override_image_nodes(prompt_copy, prompt_index, is_master, participant_id, worker_index_map)
     _override_collector_nodes(
         prompt_copy,
         prompt_index,

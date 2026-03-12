@@ -329,6 +329,196 @@ class AudioBatchDivider:
         return tuple(outputs)
 
 
+class PromptBatch:
+    """
+    Creates a batch of prompts (up to 10).
+    Fill in the prompt fields you need — all non-empty fields are collected
+    in order.  Empty fields at the end are ignored.
+    Outputs a JSON-encoded list that DistributedPrompt can consume.
+    """
+
+    MAX_PROMPTS = 10
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        inputs = {
+            "required": {},
+            "optional": {},
+        }
+        for i in range(1, cls.MAX_PROMPTS + 1):
+            inputs["optional"][f"prompt_{i}"] = (
+                "STRING",
+                {"default": "", "multiline": True},
+            )
+        return inputs
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("prompts",)
+    FUNCTION = "batch"
+    CATEGORY = "utils"
+
+    def batch(self, **kwargs):
+        prompts = []
+        for i in range(1, self.MAX_PROMPTS + 1):
+            text = kwargs.get(f"prompt_{i}", "")
+            if text:
+                prompts.append(text)
+        if not prompts:
+            prompts = [""]
+        result = json.dumps(prompts)
+        debug_log(f"PromptBatch - {len(prompts)} prompts: {prompts}")
+        return (result,)
+
+
+class DistributedPrompt:
+    """
+    Picks the right prompt for the current participant from a PromptBatch.
+
+    Master  → prompts[0]  (first prompt)
+    worker_0 → prompts[1]  (second prompt)
+    worker_1 → prompts[2]  (third prompt)
+    ...and so on.  Falls back to the last available prompt if the
+    worker index exceeds the batch size.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "prompts": ("STRING", {"forceInput": True}),
+            },
+            "hidden": {
+                "is_worker": ("BOOLEAN", {"default": False}),
+                "worker_id": ("STRING", {"default": ""}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("prompt",)
+    FUNCTION = "distribute"
+    CATEGORY = "utils"
+
+    def distribute(self, prompts, is_worker=False, worker_id=""):
+        try:
+            prompt_list = json.loads(prompts) if isinstance(prompts, str) else prompts
+            if not isinstance(prompt_list, list) or len(prompt_list) == 0:
+                prompt_list = [""]
+        except json.JSONDecodeError as e:
+            debug_log(f"DistributedPrompt - JSON error: {e}")
+            prompt_list = [prompts] if isinstance(prompts, str) else [""]
+
+        if not is_worker:
+            chosen = prompt_list[0]
+            debug_log(f"DistributedPrompt - Master: '{chosen}'")
+            return (chosen,)
+
+        try:
+            if worker_id.startswith("worker_"):
+                idx = int(worker_id.split("_")[1])
+            else:
+                idx = int(worker_id)
+            # worker_0 → index 1, worker_1 → index 2, etc.
+            pick = idx + 1
+        except (ValueError, IndexError):
+            pick = 1
+
+        # Clamp to last available prompt if batch is smaller than worker count
+        pick = min(pick, len(prompt_list) - 1)
+        chosen = prompt_list[pick]
+        debug_log(f"DistributedPrompt - Worker {worker_id}: '{chosen}'")
+        return (chosen,)
+
+
+class ImageBatch:
+    """
+    Collects up to 10 input images into a single batched tensor.
+    Connect only the images you need — unused inputs are ignored.
+    Outputs an IMAGE tensor with shape [N, H, W, C] where N is the
+    number of connected inputs.  Pair with DistributedImage to assign
+    one image per dispatch.
+    """
+
+    MAX_IMAGES = 10
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        inputs = {"required": {}, "optional": {}}
+        for i in range(1, cls.MAX_IMAGES + 1):
+            inputs["optional"][f"image_{i}"] = ("IMAGE",)
+        return inputs
+
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("images",)
+    FUNCTION = "batch"
+    CATEGORY = "image"
+
+    def batch(self, **kwargs):
+        tensors = []
+        for i in range(1, self.MAX_IMAGES + 1):
+            img = kwargs.get(f"image_{i}")
+            if img is not None and img.numel() > 0:
+                tensors.append(img if img.dim() == 4 else img.unsqueeze(0))
+        if not tensors:
+            debug_log("ImageBatch - no images provided, returning empty tensor")
+            return (torch.zeros(0, 64, 64, 3, dtype=torch.float32),)
+        combined = torch.cat(tensors, dim=0)
+        debug_log(f"ImageBatch - combined {len(tensors)} inputs → shape {list(combined.shape)}")
+        return (combined,)
+
+
+class DistributedImage:
+    """
+    Picks the right image for the current dispatch from an ImageBatch.
+
+    Uses the same hidden prompt_index as DistributedPrompt so that
+    prompt N and image N are always paired together.
+    Falls back to the last available image when the index exceeds
+    the batch size.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+            },
+            "hidden": {
+                "is_worker": ("BOOLEAN", {"default": False}),
+                "worker_id": ("STRING", {"default": ""}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("image",)
+    FUNCTION = "distribute"
+    CATEGORY = "image"
+
+    def distribute(self, images, is_worker=False, worker_id=""):
+        total = images.shape[0]
+        if total == 0:
+            debug_log("DistributedImage - empty batch, passing through")
+            return (images,)
+
+        if not is_worker:
+            chosen = images[0:1]
+            debug_log(f"DistributedImage - Master: image 0 of {total}")
+            return (chosen,)
+
+        try:
+            if worker_id.startswith("worker_"):
+                idx = int(worker_id.split("_")[1])
+            else:
+                idx = int(worker_id)
+            pick = idx + 1
+        except (ValueError, IndexError):
+            pick = 1
+
+        pick = min(pick, total - 1)
+        chosen = images[pick : pick + 1]
+        debug_log(f"DistributedImage - Worker {worker_id}: image {pick} of {total}")
+        return (chosen,)
+
+
 class DistributedEmptyImage:
     """Produces an empty IMAGE batch used when the master delegates all work."""
 

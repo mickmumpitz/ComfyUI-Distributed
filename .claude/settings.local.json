@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"from nodes.utilities import PromptBatch, DistributedPrompt; print\\('Import OK'\\)\" 2>&1)",
+      "Bash(python -c \"import ast; ast.parse\\(open\\('C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed/nodes/utilities.py'\\).read\\(\\)\\); print\\('Syntax OK'\\)\" && python -c \"import ast; ast.parse\\(open\\('C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed/api/orchestration/prompt_transform.py'\\).read\\(\\)\\); print\\('Syntax OK'\\)\")",
+      "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -30)",
+      "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && pip install pytest -q 2>&1 | tail -3 && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -40)",
+      "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && python -m pip install pytest -q 2>&1 | tail -3 && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -40)",
+      "Bash(find . -type f -name \"*.py\" -exec grep -l \"CLIP.*Encode\\\\|class.*CLIPTextEncode\" {} \\\\; 2>/dev/null | head -5)",
+      "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && python -c \"import ast; ast.parse\\(open\\('nodes/utilities.py'\\).read\\(\\)\\); ast.parse\\(open\\('api/orchestration/prompt_transform.py'\\).read\\(\\)\\); print\\('Syntax OK'\\)\" && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -15)"
+    ]
+  }
+}
