@@ -17,6 +17,7 @@ from ..utils.image import tensor_to_pil, pil_to_tensor, ensure_contiguous
 from ..utils.network import build_worker_url, get_client_session, probe_worker
 from ..utils.audio_payload import encode_audio_payload
 from ..utils.async_helpers import run_async_in_server_loop
+from .utilities import ByPassTypeTuple
 
 prompt_server = _server.PromptServer.instance
 
@@ -467,3 +468,276 @@ class DistributedCollectorNode:
                 log(f"Master - Error combining images: {e}")
                 # Return just the master images as fallback
                 return (images, audio if audio is not None else self.EMPTY_AUDIO)
+
+
+MAX_VIDEO_OUTPUTS = 10
+
+
+class DistributedVideoCollectorNode(DistributedCollectorNode):
+    """Collects videos from distributed workers as separate outputs.
+
+    Each participant's video (multi-frame IMAGE tensor) is placed on its own
+    output slot rather than being concatenated into a single tensor.
+    Up to 10 outputs; unused slots receive an empty tensor.
+    """
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "load_balance": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "Run this workflow on one least-busy participant (master included when participating).",
+                    },
+                ),
+            },
+            "optional": {"audio": ("AUDIO",)},
+            "hidden": {
+                "multi_job_id": ("STRING", {"default": ""}),
+                "is_worker": ("BOOLEAN", {"default": False}),
+                "master_url": ("STRING", {"default": ""}),
+                "enabled_worker_ids": ("STRING", {"default": "[]"}),
+                "worker_batch_size": ("INT", {"default": 1, "min": 1, "max": 1024}),
+                "worker_id": ("STRING", {"default": ""}),
+                "pass_through": ("BOOLEAN", {"default": False}),
+                "delegate_only": ("BOOLEAN", {"default": False}),
+            },
+        }
+
+    RETURN_TYPES = ByPassTypeTuple(("IMAGE",))
+    RETURN_NAMES = ByPassTypeTuple(tuple([f"video_{i+1}" for i in range(MAX_VIDEO_OUTPUTS)]))
+    FUNCTION = "run"
+    CATEGORY = "image"
+
+    def _pad_outputs(self, videos):
+        """Ensure exactly MAX_VIDEO_OUTPUTS outputs, padding with empty tensors."""
+        empty = torch.zeros(0, 64, 64, 3, dtype=torch.float32)
+        while len(videos) < MAX_VIDEO_OUTPUTS:
+            videos.append(empty)
+        return tuple(videos[:MAX_VIDEO_OUTPUTS])
+
+    def run(
+        self,
+        images,
+        load_balance=False,
+        audio=None,
+        multi_job_id="",
+        is_worker=False,
+        master_url="",
+        enabled_worker_ids="[]",
+        worker_batch_size=1,
+        worker_id="",
+        pass_through=False,
+        delegate_only=False,
+    ):
+        if not multi_job_id or pass_through:
+            if pass_through:
+                debug_log("VideoCollector: pass-through mode enabled")
+            return self._pad_outputs([images])
+
+        result = run_async_in_server_loop(
+            self._execute_video(
+                images,
+                audio,
+                load_balance,
+                multi_job_id,
+                is_worker,
+                master_url,
+                enabled_worker_ids,
+                worker_batch_size,
+                worker_id,
+                delegate_only,
+            )
+        )
+        return result
+
+    async def _execute_video(
+        self,
+        images,
+        audio,
+        load_balance,
+        multi_job_id,
+        is_worker,
+        master_url,
+        enabled_worker_ids,
+        worker_batch_size,
+        worker_id,
+        delegate_only,
+    ):
+        if is_worker:
+            debug_log(
+                f"VideoCollector Worker - Job {multi_job_id}: sending {images.shape[0]} frames to master"
+            )
+            await self.send_batch_to_master(images, audio, multi_job_id, master_url, worker_id)
+            return self._pad_outputs([images])
+
+        # --- Master mode ---
+        delegate_mode = delegate_only or is_master_delegate_only()
+        enabled_workers_raw = json.loads(enabled_worker_ids)
+        enabled_workers = []
+        seen_enabled = set()
+        for wid in enabled_workers_raw:
+            wid_str = str(wid)
+            if wid_str in seen_enabled:
+                continue
+            seen_enabled.add(wid_str)
+            enabled_workers.append(wid_str)
+        expected_workers = set(enabled_workers)
+        num_workers = len(expected_workers)
+
+        if num_workers == 0:
+            return self._pad_outputs([images])
+
+        # Ensure the queue exists.
+        async with prompt_server.distributed_jobs_lock:
+            if multi_job_id not in prompt_server.distributed_pending_jobs:
+                prompt_server.distributed_pending_jobs[multi_job_id] = asyncio.Queue()
+
+        # Collect worker results using the same timeout / probe logic.
+        worker_images = {}
+        collected_count = 0
+        workers_done = set()
+        base_timeout = float(get_worker_timeout_seconds())
+        slice_timeout = min(max(0.1, HEARTBEAT_INTERVAL / 20.0), base_timeout)
+        last_activity = time.time()
+
+        p = ProgressBar(num_workers)
+
+        def mark_worker_done(done_wid):
+            done_wid = str(done_wid)
+            if done_wid not in expected_workers or done_wid in workers_done:
+                return
+            workers_done.add(done_wid)
+            p.update(1)
+
+        try:
+            while len(workers_done) < num_workers:
+                comfy.model_management.throw_exception_if_processing_interrupted()
+                try:
+                    async with prompt_server.distributed_jobs_lock:
+                        q = prompt_server.distributed_pending_jobs[multi_job_id]
+                    result = await asyncio.wait_for(q.get(), timeout=slice_timeout)
+
+                    wid = result["worker_id"]
+                    is_last = result.get("is_last", False)
+                    collected_count += self._store_worker_result(worker_images, result)
+                    last_activity = time.time()
+                    base_timeout = float(get_worker_timeout_seconds())
+
+                    if is_last:
+                        mark_worker_done(wid)
+
+                except asyncio.TimeoutError:
+                    if (time.time() - last_activity) < base_timeout:
+                        comfy.model_management.throw_exception_if_processing_interrupted()
+                        continue
+
+                    # Probe missing workers.
+                    missing = expected_workers - workers_done
+                    any_busy = False
+                    try:
+                        cfg = load_config()
+                        cfg_workers = cfg.get("workers", [])
+                        for wid in list(missing):
+                            wrec = next(
+                                (w for w in cfg_workers if str(w.get("id")) == str(wid)),
+                                None,
+                            )
+                            if not wrec:
+                                continue
+                            try:
+                                payload = await probe_worker(
+                                    build_worker_url(wrec), timeout=2.0
+                                )
+                                qr = (
+                                    int(
+                                        payload.get("exec_info", {}).get(
+                                            "queue_remaining", 0
+                                        )
+                                    )
+                                    if payload
+                                    else None
+                                )
+                                if payload and qr and qr > 0:
+                                    any_busy = True
+                                    break
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+
+                    if any_busy:
+                        last_activity = time.time()
+                        base_timeout = float(get_worker_timeout_seconds())
+                        continue
+
+                    # Drain remaining items before giving up.
+                    async with prompt_server.distributed_jobs_lock:
+                        if multi_job_id in prompt_server.distributed_pending_jobs:
+                            fq = prompt_server.distributed_pending_jobs[multi_job_id]
+                            while not fq.empty():
+                                try:
+                                    item = fq.get_nowait()
+                                    collected_count += self._store_worker_result(
+                                        worker_images, item
+                                    )
+                                    if item.get("is_last", False):
+                                        mark_worker_done(item["worker_id"])
+                                except asyncio.QueueEmpty:
+                                    break
+                    break
+        except comfy.model_management.InterruptProcessingException:
+            async with prompt_server.distributed_jobs_lock:
+                if multi_job_id in prompt_server.distributed_pending_jobs:
+                    del prompt_server.distributed_pending_jobs[multi_job_id]
+            raise
+
+        # Clean up queue.
+        async with prompt_server.distributed_jobs_lock:
+            if multi_job_id in prompt_server.distributed_pending_jobs:
+                del prompt_server.distributed_pending_jobs[multi_job_id]
+
+        # --- Assemble per-participant videos as separate outputs ---
+        videos = []
+
+        # Master's video first (unless delegate-only).
+        if not delegate_mode and images is not None and images.shape[0] > 0:
+            videos.append(ensure_contiguous(images.cpu()))
+
+        # Workers in enabled order.
+        seen = set()
+        for wid_str in enabled_workers:
+            seen.add(wid_str)
+            if wid_str not in worker_images:
+                continue
+            frames = [
+                worker_images[wid_str][idx]
+                for idx in sorted(worker_images[wid_str].keys())
+            ]
+            cpu_frames = [ensure_contiguous(f.cpu() if f.is_cuda else f) for f in frames]
+            if cpu_frames:
+                videos.append(torch.cat(cpu_frames, dim=0))
+
+        # Any unexpected workers in sorted order.
+        for wid_str in sorted(worker_images.keys()):
+            if wid_str in seen:
+                continue
+            frames = [
+                worker_images[wid_str][idx]
+                for idx in sorted(worker_images[wid_str].keys())
+            ]
+            cpu_frames = [ensure_contiguous(f.cpu() if f.is_cuda else f) for f in frames]
+            if cpu_frames:
+                videos.append(torch.cat(cpu_frames, dim=0))
+
+        if not videos:
+            videos.append(images if images is not None else torch.zeros(0, 64, 64, 3))
+
+        debug_log(
+            f"VideoCollector Master - Job {multi_job_id} complete. "
+            f"{len(videos)} separate video(s) collected."
+        )
+        return self._pad_outputs(videos)

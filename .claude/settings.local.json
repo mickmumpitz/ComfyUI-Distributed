@@ -7,7 +7,8 @@
       "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && pip install pytest -q 2>&1 | tail -3 && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -40)",
       "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && python -m pip install pytest -q 2>&1 | tail -3 && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -40)",
       "Bash(find . -type f -name \"*.py\" -exec grep -l \"CLIP.*Encode\\\\|class.*CLIPTextEncode\" {} \\\\; 2>/dev/null | head -5)",
-      "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && python -c \"import ast; ast.parse\\(open\\('nodes/utilities.py'\\).read\\(\\)\\); ast.parse\\(open\\('api/orchestration/prompt_transform.py'\\).read\\(\\)\\); print\\('Syntax OK'\\)\" && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -15)"
+      "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && python -c \"import ast; ast.parse\\(open\\('nodes/utilities.py'\\).read\\(\\)\\); ast.parse\\(open\\('api/orchestration/prompt_transform.py'\\).read\\(\\)\\); print\\('Syntax OK'\\)\" && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -15)",
+      "Bash(cd \"C:/Users/cemka/Documents/GitHub/ComfyUI-Distributed\" && python -c \"import ast; ast.parse\\(open\\('nodes/collector.py'\\).read\\(\\)\\); ast.parse\\(open\\('nodes/__init__.py'\\).read\\(\\)\\); ast.parse\\(open\\('api/orchestration/prompt_transform.py'\\).read\\(\\)\\); print\\('Syntax OK'\\)\" && python -m pytest tests/test_prompt_transform.py -v 2>&1 | tail -15)"
     ]
   }
 }

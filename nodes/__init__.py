@@ -13,10 +13,11 @@ from .utilities import (
     ByPassTypeTuple,
     any_type,
 )
-from .collector import DistributedCollectorNode
+from .collector import DistributedCollectorNode, DistributedVideoCollectorNode
 
 NODE_CLASS_MAPPINGS = {
     "DistributedCollector": DistributedCollectorNode,
+    "DistributedVideoCollector": DistributedVideoCollectorNode,
     "DistributedSeed": DistributedSeed,
     "DistributedModelName": DistributedModelName,
     "DistributedValue": DistributedValue,
@@ -30,6 +31,7 @@ NODE_CLASS_MAPPINGS = {
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "DistributedCollector": "Distributed Collector",
+    "DistributedVideoCollector": "Distributed Video Collector",
     "DistributedSeed": "Distributed Seed",
     "DistributedModelName": "Distributed Model Name",
     "DistributedValue": "Distributed Value",

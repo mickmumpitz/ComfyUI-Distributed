@@ -127,7 +127,7 @@ def _find_upstream_nodes(prompt_obj, start_ids):
 
 def prune_prompt_for_worker(prompt_obj):
     """Prune worker prompt to distributed nodes and their upstream dependencies."""
-    collector_ids = find_nodes_by_class(prompt_obj, "DistributedCollector")
+    collector_ids = find_nodes_by_class(prompt_obj, "DistributedCollector") + find_nodes_by_class(prompt_obj, "DistributedVideoCollector")
     upscale_ids = find_nodes_by_class(prompt_obj, "UltimateSDUpscaleDistributed")
     distributed_ids = collector_ids + upscale_ids
     if not distributed_ids:
@@ -217,8 +217,10 @@ def prepare_delegate_master_prompt(prompt_obj, collector_ids):
 def generate_job_id_map(prompt_index, prefix):
     """Create stable per-node job IDs for distributed nodes."""
     job_map = {}
-    distributed_nodes = prompt_index.nodes_for_class("DistributedCollector") + prompt_index.nodes_for_class(
-        "UltimateSDUpscaleDistributed"
+    distributed_nodes = (
+        prompt_index.nodes_for_class("DistributedCollector")
+        + prompt_index.nodes_for_class("DistributedVideoCollector")
+        + prompt_index.nodes_for_class("UltimateSDUpscaleDistributed")
     )
     for node_id in distributed_nodes:
         job_map[node_id] = f"{prefix}_{node_id}"
@@ -249,8 +251,12 @@ def _override_collector_nodes(
     enabled_json,
     delegate_master,
 ):
-    """Configure DistributedCollector nodes for master or worker role."""
-    for node_id in prompt_index.nodes_for_class("DistributedCollector"):
+    """Configure DistributedCollector and DistributedVideoCollector nodes for master or worker role."""
+    collector_node_ids = (
+        prompt_index.nodes_for_class("DistributedCollector")
+        + prompt_index.nodes_for_class("DistributedVideoCollector")
+    )
+    for node_id in collector_node_ids:
         node = prompt_copy.get(node_id)
         if not isinstance(node, dict):
             continue
